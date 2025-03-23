@@ -9,6 +9,7 @@ from django.views.generic import (
     ListView, CreateView, UpdateView, DeleteView, DetailView, View, TemplateView, FormView
 )
 from .forms import *
+from collections import defaultdict
 import difflib
 from django.db.models import Sum
 from .models import *
@@ -46,8 +47,38 @@ import traceback
 from django.utils.text import Truncator
 import logging
 from langdetect import detect
+from django.urls import reverse
+from django.views.generic import FormView
+import random
+import uuid
 
 logger = logging.getLogger('learnsys')
+
+class RecalibrateIRTView(LoginRequiredMixin, UserPassesTestMixin, View):
+    def test_func(self):
+        test = get_object_or_404(Test, id=self.kwargs['test_id'])
+        return test.topic.course.instructor == self.request.user
+
+    def post(self, request, *args, **kwargs):
+        test_id = kwargs.get('test_id')
+        test = get_object_or_404(Test, id=test_id)
+        calibrate_item_parameters(test)  # Используем real logic
+        messages.success(request, "Параметры Rasch-модели откалиброваны на основе накопленных данных.")
+        return redirect('learnsys:test_detail', pk=test_id)
+
+# Представления для кнопок
+class SimulatePassesView(LoginRequiredMixin, UserPassesTestMixin, View):
+    def test_func(self):
+        test = get_object_or_404(Test, id=self.kwargs['test_id'])
+        return is_instructor(self.request.user) and test.topic.course.instructor == self.request.user
+
+    def post(self, request, *args, **kwargs):
+        test_id = kwargs.get('test_id')
+        test = get_object_or_404(Test, id=test_id)
+        num_passes = int(request.POST.get('num_passes', 10))
+        simulate_test_passes(test, num_passes)
+        messages.success(request, f"Симулировано {num_passes} прохождений теста.")
+        return redirect('learnsys:test_detail', pk=test_id)
 
 class TestResultDetailView(LoginRequiredMixin, DetailView):
     model = TestResult
@@ -374,6 +405,220 @@ class TestUpdateView(LoginRequiredMixin, UserPassesTestMixin, UpdateView):
         context['topic'] = self.object.topic
         return context
 
+class AdaptiveTestView(LoginRequiredMixin, View):
+    template_name = 'tests/adaptive_test.html'
+    MAX_QUESTIONS = 10
+    COMPLEXITY_ORDER = ['easy', 'medium', 'hard']
+
+    def get(self, request, *args, **kwargs):
+        test_id = kwargs.get('test_id')
+        test = get_object_or_404(Test, id=test_id)
+        user = request.user
+
+        if is_instructor(user) and test.topic.course.instructor != user:
+            raise PermissionDenied("У вас нет доступа к этому тесту.")
+        if not (is_instructor(user) or is_student(user)):
+            messages.error(request, "Нет доступа.")
+            return redirect('learnsys:home')
+
+        session, created = AdaptiveTestSession.objects.get_or_create(user=user, test=test)
+        if session.finished:
+            messages.info(request, "Тест уже завершён.")
+            result = TestResult.objects.filter(user=user, test=test).order_by('-date_taken').first()
+            if result:
+                return redirect('learnsys:test_result_detail', test_result_id=result.id)
+            return redirect('learnsys:home')
+
+        if session.asked_items.count() >= self.MAX_QUESTIONS:
+            self.finish_test(session)
+            return self.redirect_to_results(user, test)
+
+        next_item = self.select_next_item(test, session)
+        if not next_item:
+            self.finish_test(session)
+            return self.redirect_to_results(user, test)
+
+        form = TestAnswerForm(test_items=[next_item])
+        return render(request, self.template_name, {
+            'form': form,
+            'question': next_item,
+            'test': test,
+            'current_complexity': session.current_complexity
+        })
+
+    def post(self, request, *args, **kwargs):
+        test_id = kwargs.get('test_id')
+        test = get_object_or_404(Test, id=test_id)
+        user = request.user
+        session = get_object_or_404(AdaptiveTestSession, user=user, test=test, finished=False)
+
+        item_id = request.POST.get('item_id')
+        item = get_object_or_404(TestItem, id=item_id, test=test)
+
+        form = TestAnswerForm(request.POST, test_items=[item])
+        if form.is_valid():
+            correct = self.process_answer(user, item, form)
+            # Пересчитываем θ:
+            session.theta = self.estimate_theta(session)
+            # Обновляем сложность
+            session.current_complexity = self.update_complexity(session.current_complexity, correct)
+
+            session.asked_items.add(item)
+            session.save()
+            return redirect('learnsys:adaptive_test', test_id=test_id)
+        else:
+            return render(request, self.template_name, {
+                'form': form,
+                'question': item,
+                'test': test,
+                'current_complexity': session.current_complexity
+            })
+
+    def process_answer(self, user, item, form):
+        user_answer = form.cleaned_data.get(f"item_{item.id}")
+        uta = UserTestAnswer.objects.create(
+            user=user,
+            item=item
+        )
+        if item.question_type == 'single_choice':
+            selected_options = [int(user_answer)]
+            for oid in selected_options:
+                uta.option.add(item.options.get(id=oid))
+            correct_options = set(item.options.filter(is_correct=True))
+            selected_set = set(uta.option.all())
+            return selected_set == correct_options
+        elif item.question_type == 'multiple_choice':
+            selected_options = [int(i) for i in user_answer]
+            for oid in selected_options:
+                uta.option.add(item.options.get(id=oid))
+            correct_options = set(item.options.filter(is_correct=True))
+            selected_set = set(uta.option.all())
+            return selected_set == correct_options
+        elif item.question_type == 'text':
+            user_text = user_answer
+            uta.text_answer = user_text
+            uta.save()
+            return self.check_text_answer(user_text, item.correct_text_answer)
+        return False
+
+    def check_text_answer(self, user_answer, correct_answer):
+        normalized_user = ' '.join(user_answer.lower().split())
+        normalized_correct = ' '.join(correct_answer.lower().split())
+        if normalized_user == normalized_correct:
+            return True
+        from difflib import SequenceMatcher
+        similarity = SequenceMatcher(None, normalized_user, normalized_correct).ratio()
+        return similarity > 0.8
+
+    def select_next_item(self, test, session):
+        """
+        Выбирает следующее задание для адаптивного тестирования на основе Rasch-модели.
+        """
+        theta = session.theta
+        answered_item_ids = session.asked_items.values_list('id', flat=True)
+        available_items = test.items.exclude(id__in=answered_item_ids)
+
+        if not available_items.exists():
+            return None
+
+        # Выбор по минимальному |θ - b|
+        min_diff = float('inf')
+        next_item = None
+        for item in available_items:
+            diff = abs(theta - item.b)
+            if diff < min_diff:
+                min_diff = diff
+                next_item = item
+
+        return next_item
+
+    def update_complexity(self, current_complexity, correct):
+        idx = self.COMPLEXITY_ORDER.index(current_complexity)
+        if correct and idx < len(self.COMPLEXITY_ORDER)-1:
+            idx += 1
+        elif not correct and idx > 0:
+            idx -= 1
+        return self.COMPLEXITY_ORDER[idx]
+
+    def estimate_theta(self, session, max_iter=10, step=0.1):
+        user = session.user
+        test = session.test
+        answered_items = session.asked_items.all()
+        answers = UserTestAnswer.objects.filter(user=user, item__in=answered_items)
+
+        results = []
+        for ans in answers:
+            if ans.item.question_type in ['single_choice', 'multiple_choice']:
+                correct_options = set(ans.item.options.filter(is_correct=True))
+                selected = set(ans.option.all())
+                correct = (correct_options == selected)
+            elif ans.item.question_type == 'text':
+                correct = self.check_text_answer(ans.text_answer, ans.item.correct_text_answer)
+            else:
+                correct = False
+            results.append((ans.item, correct))
+
+        theta = session.theta
+
+        # Градиентный шаг: для Rasch-модели a=1,c=0, p=1/(1+exp(-(θ-b)))
+        # ln(L)=Σ[correct*ln(p)+(1-correct)*ln(1-p)]
+        # d/dθ ln(L)=Σ[correct - p]
+
+        # Для вычисления градиента:
+        # grad = Σ(correct - p)
+        # Обновим θ: θ = θ + step*grad
+
+        for _ in range(max_iter):
+            grad = 0.0
+            for (item, correct) in results:
+                p = item.probability_of_correct_answer(theta)
+                grad += (1.0 if correct else 0.0) - p
+            # Обновляем θ:
+            theta = theta + step*grad
+            # Если grad мал, можно было бы выйти, но для простоты оставим так.
+
+        return theta
+
+    def finish_test(self, session):
+        session.finished = True
+        session.save()
+        user = session.user
+        test = session.test
+        asked_items = session.asked_items.all()
+        answers = UserTestAnswer.objects.filter(user=user, item__in=asked_items)
+        correct_count = 0
+        total = asked_items.count()
+        for ans in answers:
+            if ans.item.question_type in ['single_choice', 'multiple_choice']:
+                correct_options = set(ans.item.options.filter(is_correct=True))
+                selected = set(ans.option.all())
+                if correct_options == selected:
+                    correct_count += 1
+            elif ans.item.question_type == 'text':
+                if self.check_text_answer(ans.text_answer, ans.item.correct_text_answer):
+                    correct_count += 1
+
+        TestResult.objects.create(
+            user=user,
+            test=test,
+            score=correct_count,
+            total_questions=total,
+            date_taken=timezone.now(),
+            theta=session.theta
+        )
+
+        # Посчитать, сколько теперь результатов по этому тесту.
+        count = TestResult.objects.filter(test=test).count()
+        if count % 10 == 0:
+            from .views import calibrate_item_parameters
+            calibrate_item_parameters(test, max_iter=20, tol=1e-3)
+
+    def redirect_to_results(self, user, test):
+        result = TestResult.objects.filter(user=user, test=test).order_by('-date_taken').first()
+        if result:
+            return redirect('learnsys:test_result_detail', test_result_id=result.id)
+        return redirect('learnsys:home')
+
 class TestDetailView(LoginRequiredMixin, DetailView):
     model = Test
     template_name = 'tests/test_detail.html'
@@ -384,33 +629,77 @@ class TestDetailView(LoginRequiredMixin, DetailView):
         user = self.request.user
         if not user.is_staff:
             # Создаем или получаем прогресс по теме
-            topic_progress, created = TopicProgress.objects.get_or_create(user=user, topic=obj.topic)  # Передаем obj.topic, чтобы передать объект Topic
+            topic_progress, created = TopicProgress.objects.get_or_create(user=user, topic=obj.topic)
             topic_progress.mark_reading_started()
         return obj
+
+    def check_text_answer(self, user_answer, correct_answer):
+        # Проверка текстовых ответов с учётом регистра и пробелов
+        normalized_user = ' '.join(user_answer.lower().split())
+        normalized_correct = ' '.join(correct_answer.lower().split())
+
+        if normalized_user == normalized_correct:
+            return True
+
+        from difflib import SequenceMatcher
+        similarity = SequenceMatcher(None, normalized_user, normalized_correct).ratio()
+        return similarity > 0.8  # Порог можно регулировать
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         user = self.request.user
         test = self.get_object()
-        
-        # Получаем все вопросы теста
-        context['test_items'] = test.items.all()
 
-        # Проверка, является ли пользователь инструктором
+        items = test.items.all()
+        debug_item_data = []
+        theta = 0.0
+
+        for item in items:
+            answers = UserTestAnswer.objects.filter(item=item)
+            if answers.exists():
+                correct_count = 0
+                for ans in answers:
+                    correct = False
+                    if item.question_type in ['single_choice', 'multiple_choice']:
+                        correct_options = set(item.options.filter(is_correct=True))
+                        selected = set(ans.option.all())
+                        correct = (correct_options == selected)
+                    elif item.question_type == 'text':
+                        correct = self.check_text_answer(ans.text_answer, item.correct_text_answer)
+                    if correct:
+                        correct_count += 1
+                empirical_p = correct_count / answers.count()
+            else:
+                empirical_p = 0.0
+
+            model_p = item.probability_of_correct_answer(theta)
+            debug_item_data.append({
+                'item': item,
+                'empirical_p': empirical_p,
+                'model_p': model_p,
+                'b': item.b,  # сложность вопроса
+            })
+
+        # Установка контекстных переменных вне цикла
+        context['total_test_results'] = TestResult.objects.filter(test=test).count()
         context['is_instructor'] = is_instructor(user) and test.topic.course.instructor == user
 
-        # Проверка, прошел ли студент тест и имеет ли разрешение на ретейк
-        has_taken_test = TestResult.objects.filter(user=user, test=test).exists()
-        retake_permission = TestRetakePermission.objects.filter(user=user, test=test, allowed=True).exists()
-        
-        # Логика отображения формы для студента
-        context['can_take_test'] = not has_taken_test or retake_permission
-        if context['can_take_test']:
-            context['form'] = TestAnswerForm(test_items=context['test_items'])
-        
-        # Последний результат теста для отображения
-        context['test_result'] = TestResult.objects.filter(user=user, test=test).order_by('-date_taken').first()
-        
+        if context['is_instructor']:
+            context['debug_item_data'] = debug_item_data
+        else:
+            context['debug_item_data'] = None
+
+        if not context['is_instructor']:
+            has_taken_test = TestResult.objects.filter(user=user, test=test).exists()
+            retake_permission = False
+            if test.allow_retakes:
+                from .models import TestRetakePermission
+                retake_permission = TestRetakePermission.objects.filter(user=user, test=test, allowed=True).exists()
+            context['can_take_test'] = (not has_taken_test) or retake_permission
+            context['test_result'] = TestResult.objects.filter(user=user, test=test).order_by('-date_taken').first()
+
+        context['results'] = debug_item_data  # Убедитесь, что передаёте правильную переменную
+
         return context
 
     def post(self, request, *args, **kwargs):
@@ -426,15 +715,25 @@ class TestDetailView(LoginRequiredMixin, DetailView):
             messages.error(request, "Вы уже прошли этот тест. Повторное прохождение возможно только с разрешения инструктора.")
             return redirect('learnsys:test_detail', pk=test.id)
 
-        # Получаем вопросы теста и данные формы
-        test_items = test.items.all()
+        # Определяем сложность текущей попытки так же, как в get_context_data
+        last_result = TestResult.objects.filter(user=user, test=test).order_by('-date_taken').first()
+        complexity_for_this_attempt = 'medium'
+        if last_result:
+            ratio = last_result.score / last_result.total_questions if last_result.total_questions > 0 else 0
+            if ratio > 0.7:
+                complexity_for_this_attempt = 'hard'
+            elif ratio < 0.4:
+                complexity_for_this_attempt = 'easy'
+            else:
+                complexity_for_this_attempt = 'medium'
+
+        test_items = test.items.filter(complexity=complexity_for_this_attempt)
         form = TestAnswerForm(request.POST, test_items=test_items)
 
         if form.is_valid():
             score = 0
             total_questions = test_items.count()
 
-            # Сохраняем ответы и вычисляем баллы
             for item in test_items:
                 field_name = f"item_{item.id}"
                 user_answer = form.cleaned_data.get(field_name)
@@ -498,24 +797,9 @@ class TestDetailView(LoginRequiredMixin, DetailView):
 
             messages.success(request, f"Ваши ответы были сохранены. Ваш результат: {score}/{total_questions}.")
 
-            # Перенаправляем на страницу результатов теста
             return redirect('learnsys:test_result_detail', test_result_id=test_result.id)
 
         return self.render_to_response(self.get_context_data(form=form))
-
-    def check_text_answer(self, user_answer, correct_answer):
-        """
-        Проверка текстовых ответов с учетом регистра и пробелов.
-        """
-        normalized_user = ' '.join(user_answer.lower().split())
-        normalized_correct = ' '.join(correct_answer.lower().split())
-
-        if normalized_user == normalized_correct:
-            return True
-
-        from difflib import SequenceMatcher
-        similarity = SequenceMatcher(None, normalized_user, normalized_correct).ratio()
-        return similarity > 0.8  # Порог схожести можно настроить
 
 class TakeTestAgainView(LoginRequiredMixin, UserPassesTestMixin, View):
     def test_func(self):
@@ -573,13 +857,16 @@ class ManageTestRetakesView(LoginRequiredMixin, UserPassesTestMixin, FormView):
         test = get_object_or_404(Test, id=self.kwargs['test_id'])
         students = form.cleaned_data['students']
 
-        # Создаем разрешения для выбранных студентов
         for student in students:
+            # Разрешаем повторное прохождение
             TestRetakePermission.objects.update_or_create(
                 user=student,
                 test=test,
                 defaults={'allowed': True}
             )
+            # Сброс адаптивной сессии
+            session, _ = AdaptiveTestSession.objects.get_or_create(user=student, test=test)
+            session.reset_for_retake()
 
         messages.success(self.request, "Разрешение на повторное прохождение выдано выбранным студентам.")
         return redirect('learnsys:test_detail', pk=test.id)
@@ -622,6 +909,9 @@ class TestListView(LoginRequiredMixin, ListView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context['topic'] = self.topic
+        context['is_instructor'] = is_instructor(self.request.user) and self.topic.course.instructor == self.request.user
+        context['has_tests'] = self.get_queryset().exists()
+        context['has_content'] = self.topic.contents.exists()
         return context
 
 class StudentDetailView(LoginRequiredMixin, UserPassesTestMixin, DetailView):
@@ -1378,15 +1668,6 @@ class TopicDetailView(LoginRequiredMixin, DetailView):
             topic_progress.mark_reading_started()
         return obj
 
-    def get_object(self, queryset=None):
-        obj = super().get_object(queryset)
-        user = self.request.user
-        if not user.is_staff:
-            # Создаем или получаем прогресс по теме
-            topic_progress, created = TopicProgress.objects.get_or_create(user=user, topic=obj)
-            topic_progress.mark_reading_started()
-        return obj
-
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context['contents'] = self.object.contents.all()
@@ -1477,6 +1758,24 @@ class TopicUpdateView(LoginRequiredMixin, UserPassesTestMixin, UpdateView):
         context['course'] = self.object.course
         return context
 
+class RandomizeComplexityView(LoginRequiredMixin, UserPassesTestMixin, View):
+    """
+    Рандомизировать сложность всех вопросов теста.
+    """
+    def test_func(self):
+        test = get_object_or_404(Test, id=self.kwargs['test_id'])
+        return test.topic.course.instructor == self.request.user
+
+    def post(self, request, *args, **kwargs):
+        test_id = kwargs.get('test_id')
+        test = get_object_or_404(Test, id=test_id)
+        complexities = ['easy', 'medium', 'hard']
+        for item in test.items.all():
+            item.complexity = random.choice(complexities)
+            item.save()
+        messages.success(request, "Сложность вопросов успешно рандомизирована.")
+        return redirect('learnsys:test_detail', pk=test_id)
+
 class TopicDeleteView(LoginRequiredMixin, UserPassesTestMixin, DeleteView):
     model = Topic
     template_name = 'topics/topic_confirm_delete.html'
@@ -1488,3 +1787,196 @@ class TopicDeleteView(LoginRequiredMixin, UserPassesTestMixin, DeleteView):
     def get_success_url(self):
         messages.success(self.request, "Тема успешно удалена.")
         return reverse('learnsys:course_detail', kwargs={'pk': self.object.course.id})
+
+def simulate_test_passes(test, n=10):
+    from django.contrib.auth import get_user_model
+    User = get_user_model()
+    for i in range(n):
+        username = f"sim_user_{uuid.uuid4().hex[:8]}"
+        student = User.objects.create(username=username, is_active=True)
+        
+        theta_true = random.gauss(0, 1)
+        session, created = AdaptiveTestSession.objects.get_or_create(user=student, test=test)
+        simulate_one_pass(test, session, theta_true)
+
+def simulate_one_pass(test, session, theta_true):
+    view = AdaptiveTestView()
+    max_q = view.MAX_QUESTIONS
+
+    while not session.finished and session.asked_items.count() < max_q:
+        next_item = view.select_next_item(test, session)
+        if not next_item:
+            view.finish_test(session)
+            break
+        
+        p = next_item.probability_of_correct_answer(theta_true)
+        # Добавим имитацию "волнения" или "усталости": 
+        # Раз в каждом вопросе пусть истинная θ сдвигается случайно на 0..0.3.
+        # 0.3 - просто пример, можно меньше
+        local_theta = theta_true + random.gauss(0, 0.3)
+        p = next_item.probability_of_correct_answer(local_theta)
+        correct = (random.random() < p)
+
+        # Подготовим ответы:
+        user_answer_data = {}
+        field_name = f"item_{next_item.id}"
+
+        if next_item.question_type == 'text':
+            user_text = next_item.correct_text_answer if correct else "Wrong answer"
+            user_answer_data[field_name] = user_text
+        elif next_item.question_type in ['single_choice', 'multiple_choice']:
+            correct_options = next_item.options.filter(is_correct=True)
+            all_options = list(next_item.options.all())
+            if correct:
+                if next_item.question_type == 'single_choice':
+                    user_answer_data[field_name] = str(correct_options.first().id)
+                else:
+                    user_answer_data[field_name] = [str(o.id) for o in correct_options]
+            else:
+                wrong_opts = [o for o in all_options if not o.is_correct]
+                if not wrong_opts:
+                    # Если нет неверных, выберем случайные варианты
+                    if next_item.question_type == 'single_choice':
+                        user_answer_data[field_name] = str(random.choice(all_options).id)
+                    else:
+                        chosen = [str(o.id) for o in all_options if random.random()<0.5]
+                        if not chosen:
+                            chosen = [str(all_options[0].id)]
+                        user_answer_data[field_name] = chosen
+                else:
+                    if next_item.question_type == 'single_choice':
+                        user_answer_data[field_name] = str(random.choice(wrong_opts).id)
+                    else:
+                        chosen = [str(o.id) for o in wrong_opts if random.random()<0.5]
+                        if not chosen:
+                            chosen = [str(random.choice(wrong_opts).id)]
+                        user_answer_data[field_name] = chosen
+
+        form = TestAnswerForm(user_answer_data, test_items=[next_item])
+        if form.is_valid():
+            c = view.process_answer(session.user, next_item, form)
+            session.theta = view.estimate_theta(session)
+            session.current_complexity = view.update_complexity(session.current_complexity, c)
+            session.asked_items.add(next_item)
+            session.save()
+        else:
+            view.finish_test(session)
+            break
+
+    if not session.finished:
+        view.finish_test(session)
+
+def recalibrate_irt_parameters(test, step=0.01):
+    from collections import defaultdict
+    answers = UserTestAnswer.objects.filter(item__test=test)
+    item_answers = defaultdict(list)
+    for ans in answers:
+        correct = False
+        if ans.item.question_type in ['single_choice', 'multiple_choice']:
+            correct_options = set(ans.item.options.filter(is_correct=True))
+            selected = set(ans.option.all())
+            correct = (correct_options == selected)
+        elif ans.item.question_type == 'text':
+            correct = AdaptiveTestView.check_text_answer(None, ans.text_answer, ans.item.correct_text_answer)
+        item_answers[ans.item.id].append(correct)
+
+    theta=0.0
+    for item_id, results in item_answers.items():
+        item = TestItem.objects.get(id=item_id)
+        if len(results)==0:
+            continue
+        empirical_p = sum(results)/len(results)
+        model_p = item.probability_of_correct_answer(theta)
+        diff = empirical_p - model_p
+        # Если diff очень маленький (меньше 0.01), игнорируем
+        if abs(diff)<0.01:
+            continue
+
+        if diff>0:
+            # упрощённо снижаем b 
+            item.b -= step
+        else:
+            item.b += step
+
+        # Корректируем a
+        item.a = max(min(item.a + diff*step, 3.0), 0.1)
+        # c оставляем как есть или слегка меняем:
+        # Если emp_p > model_p, можно снизить c, 
+        # но делаем это крайне осторожно:
+        item.c = max(min(item.c + (-diff)*step*0.5, 0.3), 0.05)
+
+        # Ограничения на b, чтобы b не уходил слишком далеко:
+        item.b = max(min(item.b, 3.0), -3.0)
+
+        item.save()
+
+def calibrate_item_parameters(test, max_iter=20, tol=1e-3):
+    from collections import defaultdict
+    import math
+    import logging
+    
+    logger = logging.getLogger(__name__)
+    
+    results = TestResult.objects.filter(test=test).only('user_id', 'theta')
+    theta_map = {res.user_id: res.theta for res in results if res.theta is not None}
+
+    # Словарь для ответов
+    item_answers = defaultdict(list)
+
+    # Используем iterator и chunk_size для избежания больших запросов
+    all_answers = (UserTestAnswer.objects
+                                .filter(item__test=test)
+                                .select_related('item')
+                                .only('id', 'user_id', 'item_id', 'text_answer'))
+
+    for ans in all_answers.iterator(chunk_size=1000):
+        theta_j = theta_map.get(ans.user_id, None)
+        if theta_j is None:
+            continue
+
+        correct = False
+        if ans.item.question_type in ['single_choice', 'multiple_choice']:
+            correct_options = set(ans.item.options.filter(is_correct=True))
+            selected = set(ans.option.all())
+            correct = (correct_options == selected)
+        elif ans.item.question_type == 'text':
+            correct = AdaptiveTestView.check_text_answer(None, ans.text_answer, ans.item.correct_text_answer)
+
+        item_answers[ans.item_id].append((theta_j, correct))
+
+    for item_id, data in item_answers.items():
+        item = TestItem.objects.get(id=item_id)
+        b = item.b
+
+        for _ in range(max_iter):
+            grad = 0.0
+            hess = 0.0
+            for (theta_j, correct_j) in data:
+                theta_j = max(min(theta_j, 4.0), -4.0)
+                x = theta_j - b
+                try:
+                    p = 1.0 / (1.0 + math.exp(-x))
+                except OverflowError:
+                    p = 1.0 if x > 0 else 0.0
+
+                grad += (1.0 if correct_j else 0.0) - p
+                hess += -p*(1-p)
+
+            if abs(hess) < 1e-9:
+                logger.warning(f"Hessian слишком мал для элемента {item_id}. Пропуск обновления.")
+                break
+
+            if abs(grad) < tol:
+                break
+
+            delta = grad / hess
+            b_new = b + delta
+            b_new = max(min(b_new, 3.0), -3.0)
+            if abs(b_new - b) < tol:
+                b = b_new
+                break
+            b = b_new
+
+        item.b = b
+        item.save()
+        logger.info(f"Параметр b для элемента {item_id} откалиброван до {b}.")

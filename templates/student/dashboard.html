@@ -16,18 +16,18 @@
                         <p class="card-text">{{ stat.course.description|truncatewords:20 }}</p>
                         
                         <!-- Отображение прогресса курса -->
-    <div>
-        <h3>{{ topic.name }}</h3>
-        <p>Описание: {{ topic.description }}</p>
-        <p>Прогресс: 
-            {% if topic.progress %}
-                {% if topic.progress.started_reading %}Чтение начато{% endif %}
-                {% if topic.progress.test_completed %}Тест пройден с результатом {{ topic.progress.test_score_percentage }}%{% endif %}
-            {% else %}
-                Нет прогресса
-            {% endif %}
-        </p>
-    </div>
+                        <div>
+                            <h3>{{ topic.name }}</h3>
+                            <p>Описание: {{ topic.description }}</p>
+                            <p>Прогресс: 
+                                {% if topic.progress %}
+                                    {% if topic.progress.started_reading %}Чтение начато{% endif %}
+                                    {% if topic.progress.test_completed %}Тест пройден с результатом {{ topic.progress.test_score_percentage }}%{% endif %}
+                                {% else %}
+                                    Нет прогресса
+                                {% endif %}
+                            </p>
+                        </div>
                         <p class="card-text">
                             Завершено тем: {{ stat.completed_topics }} из {{ stat.total_topics }}
                         </p>

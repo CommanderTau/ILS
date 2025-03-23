@@ -1,5 +1,3 @@
-<!-- templates/topics/topic_form.html -->
-
 {% extends 'base.html' %}
 
 {% block title %}{% if object %}Редактировать тему{% else %}Создать тему{% endif %}{% endblock %}
@@ -25,7 +23,6 @@
         {{ form.parent_topic.errors }}
     </div>
     <button type="submit" class="btn btn-primary">{% if object %}Сохранить{% else %}Создать{% endif %}</button>
-    <!-- Исправленная кнопка Отмены -->
     <a href="{% url 'learnsys:topic_list' course_id=course.id %}" class="btn btn-secondary">Отмена</a>
 </form>
 {% endblock %}

@@ -96,6 +96,14 @@ def generate_questions_and_answers(text):
         # Удаляем похожие вопросы
         questions_and_answers = cluster_and_select_questions(questions_and_answers, eps=0.5, min_samples=1)
 
+        # Всегда переводим вопросы и ответы на русский язык
+        for qa in questions_and_answers:
+            # Переводим вопрос на русский
+            qa['question'] = translate_text(qa['question'], src_lang='en', dest_lang='ru')
+            # Переводим ответ на русский
+            qa['answer'] = translate_text(qa['answer'], src_lang='en', dest_lang='ru')
+
+
         logger.debug(f"Всего сгенерировано вопросов и ответов: {len(questions_and_answers)}")
         return questions_and_answers
 

@@ -5,38 +5,141 @@
     {% load static %}
     <!-- Подключение Bootstrap CSS (при необходимости) -->
     <link rel="stylesheet" href="{% static 'css/bootstrap.min.css' %}">
-    <!-- Подключение ваших стилей -->
-    <link rel="stylesheet" href="{% static 'css/styles.css' %}">
+    <!-- Встроенные стили -->
+    <style>
+        /* Общий сброс стилей */
+        * {
+          margin: 0;
+          padding: 0;
+          box-sizing: border-box;
+        }
+
+        /* Основной стиль для страницы */
+        body {
+          font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+          background-color: #f8f9fa;
+          color: #343a40;
+          line-height: 1.6;
+        }
+
+        /* Стилизация навигационной панели */
+        .navbar {
+          border-bottom: 1px solid #dee2e6;
+          background-color: #ffffff;
+        }
+        .navbar a {
+          color: #343a40;
+          text-decoration: none;
+          transition: color 0.3s ease;
+        }
+        .navbar a:hover {
+          color: #007bff;
+        }
+
+        /* Контейнер */
+        .container {
+          padding: 20px;
+        }
+
+        /* Стили для Jumbotron */
+        .jumbotron {
+          background-color: #ffffff;
+          border: 1px solid #dee2e6;
+          border-radius: 5px;
+          padding: 2rem;
+          margin-bottom: 2rem;
+        }
+        .jumbotron h1 {
+          font-size: 2.5rem;
+          font-weight: 300;
+          margin-bottom: 1rem;
+        }
+        .jumbotron p.lead {
+          font-size: 1.25rem;
+        }
+
+        /* Кастомизация кнопок */
+        .btn-primary {
+          background-color: #007bff;
+          border-color: #007bff;
+          transition: background-color 0.3s ease, border-color 0.3s ease;
+        }
+        .btn-primary:hover {
+          background-color: #0056b3;
+          border-color: #0056b3;
+        }
+        .btn-success {
+          background-color: #28a745;
+          border-color: #28a745;
+          transition: background-color 0.3s ease, border-color 0.3s ease;
+        }
+        .btn-success:hover {
+          background-color: #218838;
+          border-color: #1e7e34;
+        }
+        .btn-danger {
+          background-color: #dc3545;
+          border-color: #dc3545;
+          transition: background-color 0.3s ease, border-color 0.3s ease;
+        }
+        .btn-danger:hover {
+          background-color: #c82333;
+          border-color: #bd2130;
+        }
+        .btn-secondary {
+          background-color: #6c757d;
+          border-color: #6c757d;
+          transition: background-color 0.3s ease, border-color 0.3s ease;
+        }
+        .btn-secondary:hover {
+          background-color: #5a6268;
+          border-color: #545b62;
+        }
+
+        /* Футер, если используется */
+        footer {
+          background-color: #343a40;
+          color: #ffffff;
+          text-align: center;
+          padding: 1rem 0;
+          margin-top: 2rem;
+        }
+
+        /* Дополнительные утилитарные стили */
+        .text-center {
+          text-align: center;
+        }
+    </style>
     {% block extra_head %}{% endblock %}
 </head>
 <body>
     <!-- Навигационная панель -->
-<nav class="navbar navbar-expand-lg navbar-light bg-light">
-    {% if user.is_authenticated %}
-        <ul class="navbar-nav mr-auto">
-            {% if is_instructor %}
-                <a href="{% url 'learnsys:instructor_dashboard' %}">Дашборд преподавателя</a>
-            {% elif is_student %}
-                <a href="{% url 'learnsys:student_dashboard' %}">Дашборд студента</a>
-            {% endif %}
-        </ul>
-    <div class="dropdown">
-        <a class="dropdown-item" href="{% url 'learnsys:profile' %}">{{ user.get_full_name }}</a>
-        <div class="dropdown-menu" aria-labelledby="userDropdown">
-            <form action="{% url 'learnsys:logout' %}" method="post" style="display: inline;">
-                {% csrf_token %}
-                <button type="submit" class="dropdown-item">Выйти</button>
-            </form>
-        </div>
-    </div>
-    {% else %}
-        <ul class="navbar-nav mr-auto">
-            <!-- Ссылки для неавторизованных пользователей -->
-        </ul>
-        <a class="btn btn-outline-primary mr-2" href="{% url 'learnsys:login' %}">Войти</a>
-        <a class="btn btn-primary" href="{% url 'learnsys:register' %}">Регистрация</a>
-    {% endif %}
-</nav>
+    <nav class="navbar navbar-expand-lg navbar-light bg-light">
+        {% if user.is_authenticated %}
+            <ul class="navbar-nav mr-auto">
+                {% if is_instructor %}
+                    <a href="{% url 'learnsys:instructor_dashboard' %}">Дашборд преподавателя</a>
+                {% elif is_student %}
+                    <a href="{% url 'learnsys:student_dashboard' %}">Дашборд студента</a>
+                {% endif %}
+            </ul>
+            <div class="dropdown">
+                <a class="dropdown-item" href="{% url 'learnsys:profile' %}">{{ user.get_full_name }}</a>
+                <div class="dropdown-menu" aria-labelledby="userDropdown">
+                    <form action="{% url 'learnsys:logout' %}" method="post" style="display: inline;">
+                        {% csrf_token %}
+                        <button type="submit" class="dropdown-item">Выйти</button>
+                    </form>
+                </div>
+            </div>
+        {% else %}
+            <ul class="navbar-nav mr-auto">
+                <!-- Ссылки для неавторизованных пользователей -->
+            </ul>
+            <a class="btn btn-outline-primary mr-2" href="{% url 'learnsys:login' %}">Войти</a>
+            <a class="btn btn-primary" href="{% url 'learnsys:register' %}">Регистрация</a>
+        {% endif %}
+    </nav>
     <!-- Основное содержимое страницы -->
     <div class="container mt-4">
         {% if messages %}
@@ -46,12 +149,10 @@
                 </div>
             {% endfor %}
         {% endif %}
-
         {% block content %}
         <!-- Здесь будет содержимое конкретной страницы -->
         {% endblock %}
     </div>
-
     <!-- Подключение JavaScript (при необходимости) -->
     <script src="{% static 'js/jquery.min.js' %}"></script>
     <script src="{% static 'js/bootstrap.bundle.min.js' %}"></script>

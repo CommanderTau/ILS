@@ -25,7 +25,15 @@ SECRET_KEY = 'django-insecure-8@iu=rvjd%in(7u@0y^=gmoj_!mfv!r@uc7h2hn12d%x1^6bz$
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
 
-ALLOWED_HOSTS = []
+ALLOWED_HOSTS = [
+    '127.0.0.1',
+    'localhost',
+    '40fc-212-34-129-62.ngrok-free.app',
+]
+
+CSRF_TRUSTED_ORIGINS = [
+    'https://40fc-212-34-129-62.ngrok-free.app',
+]
 
 AUTHENTICATION_BACKENDS = [
     'django.contrib.auth.backends.ModelBackend',
@@ -176,4 +184,3 @@ LOGGING = {
         },
     },
 }
-

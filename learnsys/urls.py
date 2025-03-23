@@ -68,6 +68,10 @@ urlpatterns = [
     path('tests/<int:test_id>/manage_retakes/', views.ManageTestRetakesView.as_view(), name='manage_test_retakes'),
     path('tests/<int:test_id>/take_again/', views.TakeTestAgainView.as_view(), name='take_test_again'),
     path('test_results/<int:test_result_id>/', views.TestResultDetailView.as_view(), name='test_result_detail'),
+    path('tests/<int:test_id>/adaptive/', views.AdaptiveTestView.as_view(), name='adaptive_test'),
+    path('tests/<int:test_id>/simulate_passes/', views.SimulatePassesView.as_view(), name='simulate_passes'),
+    path('tests/<int:test_id>/recalibrate_irt/', views.RecalibrateIRTView.as_view(), name='recalibrate_irt'),
+    path('tests/<int:test_id>/randomize_complexity/', views.RandomizeComplexityView.as_view(), name='randomize_complexity'),
 
     # Управление вопросами теста
     path('tests/<int:test_id>/items/add/', views.TestItemCreateView.as_view(), name='testitem_add'),

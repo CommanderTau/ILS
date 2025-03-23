@@ -1,5 +1,3 @@
-<!-- templates/tests/test_detail.html -->
-
 {% extends 'base.html' %}
 {% load custom_filters %}
 
@@ -9,65 +7,114 @@
 <h2>Тест: {{ test.title }}</h2>
 <p>{{ test.description }}</p>
 
-<!-- Раздел для инструкторов -->
 {% if is_instructor %}
     <div class="mb-3">
-        <a href="{% url 'learnsys:manage_test_retakes' test_id=test.id %}" class="btn btn-info">Управление повторными прохождениями теста</a>
+        <a href="{% url 'learnsys:manage_test_retakes' test_id=test.id %}" class="btn btn-info">Управление повторными прохождениями</a>
         <a href="{% url 'learnsys:testitem_add' test.id %}" class="btn btn-success">Добавить вопрос</a>
         <a href="{% url 'learnsys:test_update' pk=test.id %}" class="btn btn-warning">Редактировать тест</a>
         <a href="{% url 'learnsys:test_delete' pk=test.id %}" class="btn btn-danger">Удалить тест</a>
     </div>
 
-    <!-- Отображение всех вопросов для инструктора -->
+    <form method="post" action="{% url 'learnsys:simulate_passes' test.id %}" class="form-inline mb-3">
+        {% csrf_token %}
+        <label for="num_passes" class="mr-2">Количество симуляций:</label>
+        <input type="number" name="num_passes" id="num_passes" value="10" class="form-control mr-2" min="1">
+        <button type="submit" class="btn btn-primary">Симулировать прохождения</button>
+    </form>
+    
+    <form method="post" action="{% url 'learnsys:recalibrate_irt' test.id %}" class="mb-3">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-secondary">Выполнить калибровку параметров IRT</button>
+    </form>
+
+    <h3 class="mt-4">Отладочная информация</h3>
+    <p>Количество прохождений теста: {{ total_test_results }}</p>
+    
+    <style>
+        .custom-table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+        .custom-table th, .custom-table td {
+            border: 1px solid #000;
+            padding: 8px;
+            text-align: left;
+            vertical-align: top;
+            word-wrap: break-word;
+        }
+        .custom-table th {
+            background-color: #f2f2f2;
+        }
+    </style>
+    
+    <div style="overflow-x: auto;">
+        <table class="custom-table">
+            <thead>
+                <tr>
+                    <th>Вопрос</th>
+                    <th>Сложность</th>
+                    <th>a</th>
+                    <th>b</th>
+                    <th>c</th>
+                    <th>Эмпир. P</th>
+                    <th>Модельная P при θ=0</th>
+                </tr>
+            </thead>
+            <tbody>
+            {% for item_data in debug_item_data %}
+                <tr>
+                    <td>{{ item_data.item.content|truncatechars:50 }}</td>
+                    <td>{{ item_data.item.get_complexity_display }}</td>
+                    <td>{{ item_data.item.a|floatformat:3 }}</td>
+                    <td>{{ item_data.item.b|floatformat:3 }}</td>
+                    <td>{{ item_data.item.c|floatformat:3 }}</td>
+                    <td>{{ item_data.empirical_p|floatformat:3 }}</td>
+                    <td>{{ item_data.model_p|floatformat:3 }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    <h4>Все вопросы</h4>
     <ul class="list-group">
-        {% for item in test_items %}
+        {% for item in test.items.all %}
             <li class="list-group-item">
                 <strong>Вопрос {{ forloop.counter }}:</strong> {{ item.content }}
-        {% if item.source_content %}
-            <p><strong>Источник контента:</strong> {{ item.source_content.get_content_type_display }} (ID: {{ item.source_content.id }})</p>
-        {% endif %}
+                {% if item.source_content %}
+                    <p><strong>Источник контента:</strong> {{ item.source_content.get_content_type_display }} (ID: {{ item.source_content.id }})</p>
+                {% endif %}
                 {% if item.question_type|is_choice_type %}
                     <ul class="mt-2">
                         {% for option in item.options.all %}
                             <li>
                                 {{ option.content }}
                                 {% if option.is_correct %}
-                                    <span class="badge badge-success">Правильный ответ</span>
+                                    <span class="badge badge-success">Правильный</span>
                                 {% endif %}
-                                <a href="{% url 'learnsys:testitemoption_edit' pk=option.id %}" class="btn btn-sm btn-primary ml-2">Редактировать</a>
-                                <a href="{% url 'learnsys:testitemoption_delete' pk=option.id %}" class="btn btn-sm btn-danger ml-2">Удалить</a>
+                                <a href="{% url 'learnsys:testitemoption_edit' pk=option.id %}" class="btn btn-sm btn-primary ml-2">Ред.</a>
+                                <a href="{% url 'learnsys:testitemoption_delete' pk=option.id %}" class="btn btn-sm btn-danger ml-2">Удал.</a>
                             </li>
                         {% endfor %}
                     </ul>
                 {% endif %}
-
-                <!-- Контролы для редактирования вопросов -->
                 <div class="mt-2">
                     <a href="{% url 'learnsys:testitem_edit' pk=item.id %}" class="btn btn-sm btn-primary">Редактировать</a>
                     <a href="{% url 'learnsys:testitem_delete' pk=item.id %}" class="btn btn-sm btn-danger">Удалить</a>
-                    {% if item.question_type != 'text' %}
-                        <a href="{% url 'learnsys:testitemoption_add' item_id=item.id %}" class="btn btn-sm btn-secondary">Добавить вариант ответа</a>
-                    {% endif %}
                 </div>
             </li>
         {% empty %}
             <li class="list-group-item">Вопросы отсутствуют.</li>
         {% endfor %}
     </ul>
-{% endif %}
-
-<!-- Раздел для студентов -->
-{% if not is_instructor %}
+{% else %}
     {% if can_take_test %}
-        <form method="post">
-            {% csrf_token %}
-            {{ form.as_p }}
-            <button type="submit" class="btn btn-success">Завершить тест</button>
-        </form>
+        <p>Этот тест адаптивен. Отвечайте на вопросы последовательно.</p>
+        <a href="{% url 'learnsys:adaptive_test' test.id %}" class="btn btn-primary">Начать адаптивный тест</a>
     {% elif test_result %}
         <div class="alert alert-info mt-3">
             <p>Вы уже прошли этот тест.</p>
-            <p>Ваш результат: {{ test_result.score }}/{{ test_result.total_questions }}</p>
+            <p>Результат: {{ test_result.score }}/{{ test_result.total_questions }}</p>
             {% if test.allow_retakes %}
                 <form method="post" action="{% url 'learnsys:take_test_again' test.id %}">
                     {% csrf_token %}

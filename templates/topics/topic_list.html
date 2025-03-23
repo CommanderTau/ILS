@@ -1,5 +1,3 @@
-<!-- templates/topics/topic_list.html -->
-
 {% extends 'base.html' %}
 
 {% block title %}Темы курса "{{ course.name }}"{% endblock %}
@@ -24,7 +22,7 @@
 </ul>
 
 {% if is_instructor %}
-    <a href="{% url 'learnsys:topic_create' course_id=course.id %}" class="btn btn-success mt-3">Добавить тему</a>
+    <a href="{% url 'learnsys:topic_list' course_id=course.id %}" class="btn btn-success mt-3">Добавить тему</a>
 {% endif %}
 
 <a href="{% url 'learnsys:course_detail' pk=course.id %}" class="btn btn-secondary mt-3">Назад к курсу</a>

@@ -83,13 +83,10 @@ class ManageTestRetakesForm(forms.Form):
     def __init__(self, *args, **kwargs):
         test = kwargs.pop('test', None)
         super().__init__(*args, **kwargs)
-
-        # Фильтрация студентов: только те, кто уже проходил тест, но не имеет активного разрешения на повторное прохождение
         if test:
+            # Фильтрация студентов: только те, кто уже проходил тест
             self.fields['students'].queryset = User.objects.filter(
                 testresult__test=test
-            ).exclude(
-                testretakepermission__test=test, testretakepermission__allowed=True
             ).distinct()
 
 class UserRegisterForm(UserCreationForm):
@@ -235,12 +232,14 @@ class TestItemForm(forms.ModelForm):
             'content': forms.Textarea(attrs={'class': 'form-control', 'rows': 3}),
             'correct_text_answer': forms.Textarea(attrs={'class': 'form-control', 'rows': 2}),
             'order_index': forms.NumberInput(attrs={'class': 'form-control'}),
+            'complexity': forms.Select(attrs={'class': 'form-control'})
         }
         labels = {
             'question_type': 'Тип вопроса',
             'content': 'Вопрос',
             'correct_text_answer': 'Правильный текстовый ответ',
             'order_index': 'Порядок отображения',
+            'complexity': 'Сложность вопроса'
         }
 
 class TestItemOptionForm(forms.ModelForm):

@@ -1,5 +1,3 @@
-<!-- templates/topics/topic_detail.html -->
-
 {% extends 'base.html' %}
 {% load custom_filters %}
 
@@ -10,7 +8,6 @@
 
 {% for content in contents %}
     <div class="content-item mb-4">
-        <!-- Отладочная информация -->
         <p><strong>ID контента:</strong> {{ content.id }}</p>
         <p><strong>Тип контента:</strong> {{ content.get_content_type_display }}</p>
         
@@ -46,7 +43,6 @@
 {% endfor %}
 
 {% if is_student %}
-    <!-- Список доступных тестов -->
     {% if topic.tests.exists %}
         <h3>Доступные тесты:</h3>
         <ul class="list-group">

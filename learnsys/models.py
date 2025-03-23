@@ -6,6 +6,8 @@ from django.utils.text import Truncator
 from django.core.exceptions import ValidationError
 from django.conf import settings
 from django.utils import timezone
+import math
+from django.utils.text import Truncator
 
 class User(AbstractUser):
     surname = models.CharField("Фамилия", max_length=255, blank=True)
@@ -152,20 +154,44 @@ class TestItem(models.Model):
         ('text', 'Текстовый ответ'),
     ]
 
-    source_content = models.ForeignKey(TopicContent, null=True, blank=True, on_delete=models.SET_NULL)
     test = models.ForeignKey(Test, on_delete=models.CASCADE, related_name='items', verbose_name="Тест")
     question_type = models.CharField("Тип вопроса", max_length=50, choices=QUESTION_TYPE_CHOICES)
     content = models.TextField("Вопрос")
     correct_text_answer = models.TextField("Правильный текстовый ответ", blank=True, null=True)
     order_index = models.PositiveIntegerField("Порядок отображения", default=0)
+    source_content = models.ForeignKey('TopicContent', null=True, blank=True, on_delete=models.SET_NULL)
 
-    def __str__(self):
-        return f"{Truncator(self.content).chars(50)} (Тип: {self.get_question_type_display()})"
+    # Параметры IRT для Rasch-модели
+    a = models.FloatField("Параметр дискриминации (a)", default=1.0)  # По умолчанию 1.0 для Rasch
+    b = models.FloatField("Параметр сложности (b)", default=0.0)       # По умолчанию 0.0
+    c = models.FloatField("Параметр угадывания (c)", default=0.0)      # 0.0 для Rasch
 
     class Meta:
-        verbose_name = "Вопрос теста"
-        verbose_name_plural = "Вопросы тестов"
         ordering = ['order_index']
+
+    def __str__(self):
+        return f"{Truncator(self.content).chars(50)}"
+
+    def probability_of_correct_answer(self, theta):
+#        return 1.0 / (1.0 + math.exp(-(theta - self.b)))
+     # Более общий вид: P = c + (1 - c)*σ(a*(θ - b))
+        logistic = 1.0 / (1.0 + math.exp(-self.a*(theta - self.b)))
+        return self.c + (1 - self.c)*logistic
+
+    def get_complexity_display(self):
+        # Определяем сложность на основе b
+        if self.b < -0.5:
+            return "Легкий"
+        elif self.b > 0.5:
+            return "Сложный"
+        else:
+            return "Средний"
+
+    def info(self, theta):
+        p = self.probability_of_correct_answer(theta)
+        # Для Rasch-модели a=1 и c=0
+        # Информативность = p * (1 - p)
+        return p * (1 - p)
 
 class TestItemOption(models.Model):
     item = models.ForeignKey(TestItem, on_delete=models.CASCADE, related_name='options', verbose_name="Вопрос")
@@ -180,9 +206,9 @@ class TestItemOption(models.Model):
         verbose_name_plural = "Варианты ответов"
 
 class UserTestAnswer(models.Model):
-    user = models.ForeignKey(User, on_delete=models.CASCADE, verbose_name="Пользователь")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, verbose_name="Пользователь")
     item = models.ForeignKey(TestItem, on_delete=models.CASCADE, verbose_name="Вопрос")
-    option = models.ManyToManyField(TestItemOption, verbose_name="Выбранные варианты", blank=True)
+    option = models.ManyToManyField(TestItemOption, blank=True)
     text_answer = models.TextField("Текстовый ответ", blank=True, null=True)
     date_answered = models.DateTimeField("Дата ответа", auto_now_add=True)
 
@@ -216,11 +242,12 @@ class PsychologicalTestResult(models.Model):
         unique_together = ('user', 'preference')
 
 class TestResult(models.Model):
-    user = models.ForeignKey(User, on_delete=models.CASCADE, verbose_name="Пользователь")
-    test = models.ForeignKey(Test, on_delete=models.CASCADE, verbose_name="Тест", related_name='test_results')
-    score = models.IntegerField("Количество правильных ответов", default=0)
-    total_questions = models.IntegerField("Общее количество вопросов в тесте", default=0)
-    date_taken = models.DateTimeField("Дата прохождения", auto_now_add=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    test = models.ForeignKey(Test, on_delete=models.CASCADE, related_name='test_results')
+    score = models.IntegerField(default=0)
+    total_questions = models.IntegerField(default=0)
+    date_taken = models.DateTimeField(auto_now_add=True)
+    theta = models.FloatField("Оценка способности θ", default=0.0)  # добавили это поле
 
     def __str__(self):
         return f"{self.user.get_full_name()} - {self.test.title}: {self.score}/{self.total_questions}"
@@ -291,19 +318,10 @@ class TopicProgress(models.Model):
         return 0
 
 class TestRetakePermission(models.Model):
-    user = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        on_delete=models.CASCADE,
-        verbose_name="Пользователь"
-    )
-    test = models.ForeignKey(
-        'Test',
-        on_delete=models.CASCADE,
-        related_name='testretakepermission',  # Убедитесь, что related_name установлен как 'testretakepermission'
-        verbose_name="Тест"
-    )
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, verbose_name="Пользователь")
+    test = models.ForeignKey(Test, on_delete=models.CASCADE, related_name='testretakepermission', verbose_name="Тест")
     allowed = models.BooleanField("Разрешено повторное прохождение", default=False)
-    granted_at = models.DateTimeField("Дата разрешения", default=timezone.now)
+    granted_at = models.DateTimeField("Дата разрешения", auto_now_add=True)
 
     class Meta:
         unique_together = ('user', 'test')
@@ -313,3 +331,33 @@ class TestRetakePermission(models.Model):
     def __str__(self):
         status = "Разрешено" if self.allowed else "Запрещено"
         return f"{self.user.get_full_name()} - {self.test.title}: {status}"
+
+class AdaptiveTestSession(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, verbose_name="Пользователь")
+    test = models.ForeignKey(Test, on_delete=models.CASCADE, verbose_name="Тест")
+    theta = models.FloatField("Оценка способности", default=0.0)
+    asked_items = models.ManyToManyField('TestItem', blank=True, verbose_name="Заданные вопросы")
+    finished = models.BooleanField("Завершено", default=False)
+    date_started = models.DateTimeField("Дата начала", auto_now_add=True)
+    current_complexity = models.CharField(
+        "Текущая сложность",
+        max_length=10,
+        choices=[('easy','Легкий'),('medium','Средний'),('hard','Сложный')],
+        default='medium'
+    )
+
+    class Meta:
+        unique_together = ('user', 'test')
+
+    def __str__(self):
+        return f"Adaptive session: {self.user} - {self.test}"
+
+    def reset_for_retake(self):
+        # Очищаем попытку для повторного прохождения: удаляем ответы, сбрасываем θ
+        self.asked_items.clear()
+        self.theta = 0.0
+        self.finished = False
+        self.current_complexity = 'medium'
+        # Удаляем старые ответы пользователя по этому тесту:
+        UserTestAnswer.objects.filter(user=self.user, item__test=self.test).delete()
+        self.save()
